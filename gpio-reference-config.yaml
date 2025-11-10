@@ -1,171 +1,384 @@
-# GPIO Reference Configuration for LD2450 ESP-Drivers
-# This file shows the exact GPIO configuration as requested
+# ═══════════════════════════════════════════════════════════════════════════
+# LD2450 ESP-Drivers - Complete Reference Configuration
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# This configuration is ready to use with the new GPIO layout and updated
+# dependencies. Simply copy this file and customize for your needs.
+#
+# Repository: https://github.com/Trondle-Embeeded-Systems/LD2450_ESP-drivers
+# Documentation: See CHANGELOG.md for detailed information
+#
+# Hardware: ESP32-C3 LOLIN Mini + LD2450 Radar + BH1750 Light Sensor
+#
+# ═══════════════════════════════════════════════════════════════════════════
 
-# Status LED on GPIO10
-status_led:
-  pin:
-    number: GPIO10
-    inverted: true
+# ───────────────────────────────────────────────────────────────────────────
+# BASIC CONFIGURATION
+# ───────────────────────────────────────────────────────────────────────────
 
-# I2C bus configuration
+substitutions:
+  device_name: ld2450-sensor  # Change to your preferred name
+  friendly_name: "LD2450 Presence Sensor"
+
+  # GPIO Pin Definitions (New Layout)
+  pin_status_led: GPIO10
+  pin_i2c_sda: GPIO0
+  pin_i2c_scl: GPIO1
+  pin_uart_tx: GPIO5
+  pin_uart_rx: GPIO4
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  comment: "LD2450 mmWave Radar + BH1750 Light Sensor"
+  name_add_mac_suffix: true  # Adds MAC suffix for multiple devices
+  project:
+    name: "Trondle.LD2450_Sensor"
+    version: "2.0"
+
+# ───────────────────────────────────────────────────────────────────────────
+# EXTERNAL COMPONENTS - Trondle Repository
+# ───────────────────────────────────────────────────────────────────────────
+
+external_components:
+  - source:
+      type: git
+      url: https://github.com/Trondle-Embeeded-Systems/LD2450_ESP-drivers
+      ref: main
+    components: [uart]
+    refresh: 1d  # Cache for 1 day (faster builds)
+
+# ───────────────────────────────────────────────────────────────────────────
+# ESP32 PLATFORM & FRAMEWORK (Updated to Latest)
+# ───────────────────────────────────────────────────────────────────────────
+
+esp32:
+  board: lolin_c3_mini
+  framework:
+    type: arduino
+    version: recommended  # Uses latest stable Arduino 3.x
+    platform_version: recommended  # Uses latest stable ESP-IDF 5.3.2
+
+# ───────────────────────────────────────────────────────────────────────────
+# WIFI CONFIGURATION
+# ───────────────────────────────────────────────────────────────────────────
+
+wifi:
+  ssid: !secret wifi_ssid  # Define in secrets.yaml
+  password: !secret wifi_password  # Define in secrets.yaml
+
+  # Alternatively, use direct credentials (less secure):
+  # ssid: "YourNetworkName"
+  # password: "YourNetworkPassword"
+
+  power_save_mode: LIGHT  # Balance between power saving and performance
+  reboot_timeout: 10min  # Prevent endless connection loops
+
+  # Fallback Access Point (for initial setup)
+  ap:
+    ssid: "${friendly_name} Hotspot"
+    password: "12345678"  # Change this!
+
+# Captive portal for easy WiFi configuration
+captive_portal:
+
+# ───────────────────────────────────────────────────────────────────────────
+# API & OTA UPDATES
+# ───────────────────────────────────────────────────────────────────────────
+
+# Home Assistant API
+api:
+  encryption:
+    key: !secret api_key  # Define in secrets.yaml or generate one
+
+# Over-The-Air Updates
+ota:
+  - platform: esphome
+    password: !secret ota_password  # CHANGE THIS! Important for security
+
+# Web server for diagnostics
+web_server:
+  port: 80
+  auth:
+    username: admin
+    password: !secret web_server_password  # Optional but recommended
+
+# ───────────────────────────────────────────────────────────────────────────
+# LOGGING & DEBUGGING
+# ───────────────────────────────────────────────────────────────────────────
+
+logger:
+  level: INFO  # Change to DEBUG for troubleshooting
+
+# Debug component (optional - disable in production)
+# debug:
+#   update_interval: 30s
+
+# ───────────────────────────────────────────────────────────────────────────
+# STATUS LED - GPIO10 (INVERTED LOGIC)
+# ───────────────────────────────────────────────────────────────────────────
+
+light:
+  - platform: status_led
+    name: "Status LED"
+    id: status_indicator
+    pin:
+      number: ${pin_status_led}
+      inverted: true  # Active-low LED
+    internal: false  # Set to true to hide from Home Assistant
+    restore_mode: ALWAYS_OFF
+
+# ───────────────────────────────────────────────────────────────────────────
+# I2C BUS - GPIO0 (SDA) & GPIO1 (SCL)
+# ───────────────────────────────────────────────────────────────────────────
+
 i2c:
-  sda: GPIO0
-  scl: GPIO1
+  sda: ${pin_i2c_sda}
+  scl: ${pin_i2c_scl}
   scan: true
   id: bus_a
+  frequency: 100kHz  # Can use 400kHz for faster communication
 
-# UART for LD2450 sensor
+# ───────────────────────────────────────────────────────────────────────────
+# UART FOR LD2450 - GPIO5 (TX) & GPIO4 (RX)
+# ───────────────────────────────────────────────────────────────────────────
+
 uart:
-  tx_pin: GPIO5
-  rx_pin: GPIO4
+  id: uart_bus
+  tx_pin:
+    number: ${pin_uart_tx}
+    mode:
+      input: true
+      pullup: true
+  rx_pin:
+    number: ${pin_uart_rx}
+    mode:
+      input: true
+      pullup: true
   baud_rate: 256000
   parity: NONE
   stop_bits: 1
+  data_bits: 8
 
-# LD2450 sensor configuration
-ld2450:
+# ───────────────────────────────────────────────────────────────────────────
+# SENSORS
+# ───────────────────────────────────────────────────────────────────────────
 
-# Binary sensor for presence detection
-binary_sensor:
-  - platform: ld2450
-    has_target:
-      name: Presence
-
-# Sensors
 sensor:
+  # ─────────────────────────────────────────────────────────────────────────
   # WiFi Signal Strength
+  # ─────────────────────────────────────────────────────────────────────────
   - platform: wifi_signal
     name: "WiFi Signal"
     update_interval: 60s
+    entity_category: diagnostic
 
-  # BH1750 Light Sensor
+  # ─────────────────────────────────────────────────────────────────────────
+  # BH1750 Light Sensor (I2C Address 0x23)
+  # ─────────────────────────────────────────────────────────────────────────
   - platform: bh1750
-    name: "BH1750 Illuminance"
-    address: 0x23
+    name: "Illuminance"
+    id: light_sensor
+    address: 0x23  # Default address (ADDR pin LOW)
+    # Use 0x5C if ADDR pin is HIGH
     update_interval: 15s
+    accuracy_decimals: 1
+    unit_of_measurement: lx
+    device_class: illuminance
+    state_class: measurement
 
-  # ESP Internal Temperature
+  # ─────────────────────────────────────────────────────────────────────────
+  # ESP Internal Sensors
+  # ─────────────────────────────────────────────────────────────────────────
   - platform: internal_temperature
     name: "ESP Temperature"
-    id: sys_esp_temperature
-    update_interval: 15s
-    entity_category: "diagnostic"
-
-  # Uptime
-  - platform: uptime
-    name: Uptime
-    id: sys_uptime
+    id: esp_temperature
     update_interval: 60s
+    entity_category: diagnostic
 
-  # LD2450 Target sensors
-  - platform: ld2450
-    target_count:
-      name: Target Count
-    moving_target_count:
-      name: Moving Target Count
-    still_target_count:
-      name: Still Target Count
+  - platform: uptime
+    name: "Uptime"
+    id: uptime_sensor
+    update_interval: 60s
+    entity_category: diagnostic
 
-    # Target 1
-    target_1:
-      x:
-        name: Target-1 X
-      y:
-        name: Target-1 Y
-      speed:
-        name: Target-1 Speed
-      angle:
-        name: Target-1 Angle
-      distance:
-        name: Target-1 Distance
-      resolution:
-        name: Target-1 Resolution
+  # ─────────────────────────────────────────────────────────────────────────
+  # LD2450 Target Sensors (Basic Configuration)
+  # ─────────────────────────────────────────────────────────────────────────
+  # Note: For complete LD2450 configuration with zones, see the main YAML
+  #       file: 2a/yaml/human-sensor-2a-stable-github.yaml
 
-    # Target 2
-    target_2:
-      x:
-        name: Target-2 X
-      y:
-        name: Target-2 Y
-      speed:
-        name: Target-2 Speed
-      angle:
-        name: Target-2 Angle
-      distance:
-        name: Target-2 Distance
-      resolution:
-        name: Target-2 Resolution
+  # Uncomment and customize LD2450 sensors as needed:
+  # - platform: ld2450
+  #   target_count:
+  #     name: "Target Count"
+  #   moving_target_count:
+  #     name: "Moving Target Count"
+  #   still_target_count:
+  #     name: "Still Target Count"
+  #
+  #   target_1:
+  #     x:
+  #       name: "Target-1 X"
+  #     y:
+  #       name: "Target-1 Y"
+  #     speed:
+  #       name: "Target-1 Speed"
+  #     angle:
+  #       name: "Target-1 Angle"
+  #     distance:
+  #       name: "Target-1 Distance"
+  #     resolution:
+  #       name: "Target-1 Resolution"
 
-    # Target 3
-    target_3:
-      x:
-        name: Target-3 X
-      y:
-        name: Target-3 Y
-      speed:
-        name: Target-3 Speed
-      angle:
-        name: Target-3 Angle
-      distance:
-        name: Target-3 Distance
-      resolution:
-        name: Target-3 Resolution
+# ───────────────────────────────────────────────────────────────────────────
+# BINARY SENSORS
+# ───────────────────────────────────────────────────────────────────────────
 
-# Text sensors
+binary_sensor:
+  # Status indicator (connected to Home Assistant)
+  - platform: status
+    name: "Status"
+    device_class: connectivity
+
+  # LD2450 Presence Detection (uncomment to use)
+  # - platform: ld2450
+  #   has_target:
+  #     name: "Presence"
+  #     device_class: occupancy
+
+# ───────────────────────────────────────────────────────────────────────────
+# TEXT SENSORS
+# ───────────────────────────────────────────────────────────────────────────
+
 text_sensor:
-  - platform: ld2450
-    version:
-      name: "LD2450 Firmware Version"
-    mac_address:
-      name: "LD2450 BT MAC"
-
+  # WiFi Information
   - platform: wifi_info
     ip_address:
       name: "IP Address"
+      icon: mdi:ip-network
+      entity_category: diagnostic
     ssid:
       name: "Connected SSID"
+      icon: mdi:wifi
+      entity_category: diagnostic
+    mac_address:
+      name: "MAC Address"
+      icon: mdi:network
+      entity_category: diagnostic
 
-# Buttons
+  # LD2450 Information (uncomment to use)
+  # - platform: ld2450
+  #   version:
+  #     name: "LD2450 Firmware Version"
+  #   mac_address:
+  #     name: "LD2450 BT MAC"
+
+# ───────────────────────────────────────────────────────────────────────────
+# BUTTONS
+# ───────────────────────────────────────────────────────────────────────────
+
 button:
+  # ESP Restart
   - platform: restart
-    name: "Restart"
+    name: "Restart ESP"
+    icon: mdi:restart
+    entity_category: config
 
-  - platform: ld2450
-    factory_reset:
-      name: "Factory Reset"
-    restart:
-      name: "Restart LD2450"
+  # Factory Reset (use with caution!)
+  - platform: factory_reset
+    name: "Factory Reset"
+    disabled_by_default: true
+    icon: mdi:alert-circle
+    entity_category: config
 
-# Configuration switches
-switch:
-  - platform: ld2450
-    bluetooth:
-      name: "Bluetooth"
-    multi_target:
-      name: "Multi Target Tracking"
+  # LD2450 Controls (uncomment to use)
+  # - platform: ld2450
+  #   factory_reset:
+  #     name: "LD2450 Factory Reset"
+  #   restart:
+  #     name: "Restart LD2450"
 
-# Zone configuration (optional - for advanced use)
-# Uncomment and configure zones as needed
+# ───────────────────────────────────────────────────────────────────────────
+# SWITCHES
+# ───────────────────────────────────────────────────────────────────────────
+
+# LD2450 Configuration Switches (uncomment to use)
+# switch:
+#   - platform: ld2450
+#     bluetooth:
+#       name: "Bluetooth"
+#     multi_target:
+#       name: "Multi Target Tracking"
+
+# ───────────────────────────────────────────────────────────────────────────
+# ADVANCED: LD2450 ZONE CONFIGURATION
+# ───────────────────────────────────────────────────────────────────────────
+# For complete zone configuration with all features, see:
+# 2a/yaml/human-sensor-2a-stable-github.yaml
+#
+# Zones allow you to define specific areas for presence detection:
+# - Zone 1, 2, 3: Detection zones
+# - Zout1: Exclusion zone (ignore targets in this area)
+# - Each zone has configurable X/Y boundaries and timeout
+#
+# Uncomment and customize as needed:
+
 # number:
 #   - platform: ld2450
 #     zone_1:
 #       x1:
-#         name: Zone-1 X1
+#         name: "Zone-1 X1"
 #       y1:
-#         name: Zone-1 Y1
+#         name: "Zone-1 Y1"
 #       x2:
-#         name: Zone-1 X2
+#         name: "Zone-1 X2"
 #       y2:
-#         name: Zone-1 Y2
+#         name: "Zone-1 Y2"
 
-# Select for zone types (if using zones)
 # select:
 #   - platform: ld2450
 #     zone_type_1:
-#       name: Zone-1 Type
-#     zone_type_2:
-#       name: Zone-2 Type
-#     zone_type_3:
-#       name: Zone-3 Type
+#       name: "Zone-1 Type"
 #     baud_rate:
-#       name: Baud Rate
+#       name: "Baud Rate"
+
+# ═══════════════════════════════════════════════════════════════════════════
+# SECRETS.YAML TEMPLATE
+# ═══════════════════════════════════════════════════════════════════════════
+# Create a file named "secrets.yaml" in the same directory with:
+#
+# wifi_ssid: "YourNetworkName"
+# wifi_password: "YourWiFiPassword"
+# api_key: "your-32-character-api-key-here"
+# ota_password: "your-secure-ota-password"
+# web_server_password: "admin-panel-password"
+#
+# Generate API key with: esphome wizard
+# ═══════════════════════════════════════════════════════════════════════════
+
+# ═══════════════════════════════════════════════════════════════════════════
+# USAGE NOTES
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# 1. COPY THIS FILE:
+#    cp gpio-reference-config.yaml my-sensor.yaml
+#
+# 2. EDIT CREDENTIALS:
+#    - Update substitutions at the top
+#    - Configure WiFi settings or create secrets.yaml
+#    - Set OTA and API passwords
+#
+# 3. CUSTOMIZE SENSORS:
+#    - Uncomment LD2450 sensor sections you need
+#    - Add zone configuration if required
+#    - Adjust update intervals as needed
+#
+# 4. COMPILE & FLASH:
+#    esphome run my-sensor.yaml
+#
+# 5. FOR COMPLETE FEATURES:
+#    Use 2a/yaml/human-sensor-2a-stable-github.yaml as reference
+#    It includes full zone detection, target tracking, and all sensors
+#
+# ═══════════════════════════════════════════════════════════════════════════

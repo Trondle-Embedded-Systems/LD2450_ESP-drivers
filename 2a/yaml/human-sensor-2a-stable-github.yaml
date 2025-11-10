@@ -31,9 +31,10 @@ preferences:
 external_components:
   - source:
       type: git
-      url: https://github.com/screekworkshop/custom_components_support_for_screek_2a
+      url: https://github.com/Trondle-Embeeded-Systems/LD2450_ESP-drivers
       ref: main
     components: [uart]
+    refresh: 1d
   
 esp32:
   board: lolin_c3_mini

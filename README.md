@@ -1,37 +1,31 @@
-# SCREEK Human Sensor DIY Firmware Support
+# LD2450 ESP32 Human Sensor Driver
 
 ## About
-This is the source code for the DIY sensors we make, you are free to modify them and use them, and feel free to provide suggestions to us.  
+This is an improved and modernized version of the LD2450 human sensor firmware for ESP32 devices. The original code was based on SCREEK's DIY sensors but had been left untouched for over 2 years. This repository represents ongoing efforts to modernize, test, and adapt the codebase for newer purposes and use cases.
 
-Consider the current privacy so extravagant, and the severe dependence on cloud services. Open source can bring better privacy, and more personalized customization.  
+### Key Improvements
+- Updated dependencies to current versions
+- Modernized configuration and GPIO handling
+- Enhanced documentation and code structure
+- Actively maintained and tested for contemporary applications
 
-If you would like to purchase one of our DIY products, or take a look at our documentation, feel free to visit   
-https://www.screek.io/  
+You are free to modify and use this code for your own projects.
 
-Our Store:
-https://shop.screek.io
+## Original Work Acknowledgment
+This project builds upon the excellent foundation laid by SCREEK and the many contributors who worked on the original DIY human sensor firmware. We are grateful for their open-source principles and initial development work.
 
-Our eBay Store:  
-https://www.ebay.com/str/screekworkshop  
+The original SCREEK project can be found at: https://www.screek.io/
 
-And Here is A FB Group:  
-https://www.facebook.com/groups/screekworkshop
+## Philosophy
+We continue to embrace the principles of open-source development for Home Assistant sensors:
+- Fully localized code that runs without malicious behavior and is readily available for review
+- Community-driven improvements and contributions
+- Privacy-focused design without cloud dependencies
+- Transparent, auditable firmware for DIY smart home enthusiasts
 
-And Reddit:   
-https://www.reddit.com/r/screekworkshop/  
-
-Happy DIYing!
-
-## 🙏
-The sensor builds and code have gotten a lot of concerted effort, and ingenuity, from many, many people.
-
-
-## Something else to say
-
-We insist on keeping our principles of code openness on Home Assistant sensors because we strongly believe in it:
-- Code that is fully localized to run without malicious behavior and is readily available for everyone to review is more reassuring.
-- It's great to have the wisdom of everyone working together to improve the source code.
-
-But at the same time we must apologize that we don't have enough energy to run an open source community at the moment, so our open source code may not be up to date or well commented.
-
-We hope you'll forgive us for having to spend most of our spare time limited to building and testing hardware, as well as exploring some new areas, and hopefully often getting a chance to take a walk with our families.
+## Current Status
+This is an actively maintained fork focused on:
+- Testing with modern ESP32 platforms and toolchains
+- Improving reliability and performance
+- Adding features for contemporary smart home requirements
+- Providing better documentation and examples

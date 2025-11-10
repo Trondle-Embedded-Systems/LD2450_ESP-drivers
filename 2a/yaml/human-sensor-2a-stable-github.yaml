@@ -39,8 +39,8 @@ esp32:
   board: lolin_c3_mini
   framework:
     type: arduino
-    version: 2.0.9
-    platform_version: 6.3.0
+    version: recommended
+    platform_version: recommended
 
 globals:
   - id: cpu_speed
@@ -563,8 +563,8 @@ binary_sensor:
     device_class: occupancy
 
 i2c:
-  sda: GPIO7
-  scl: GPIO11
+  sda: GPIO0
+  scl: GPIO1
   scan: true
   id: bus_a
 
@@ -687,6 +687,7 @@ sensor:
     update_interval: 60s
   - platform: bh1750
     name: "Illuminance"
+    address: 0x23
     accuracy_decimals: 1
     id: bh1750_light
     update_interval: 1s
@@ -866,9 +867,9 @@ sensor:
 light:
   - platform: status_led
     name: sys_status
-    pin: 
-      number: GPIO13
-      ignore_pin_validation_error: true
+    pin:
+      number: GPIO10
+      inverted: true
     internal: True
     restore_mode: ALWAYS_OFF
   - platform: binary

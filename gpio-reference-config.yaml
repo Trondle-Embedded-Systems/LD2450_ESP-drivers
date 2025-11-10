@@ -1,0 +1,171 @@
+# GPIO Reference Configuration for LD2450 ESP-Drivers
+# This file shows the exact GPIO configuration as requested
+
+# Status LED on GPIO10
+status_led:
+  pin:
+    number: GPIO10
+    inverted: true
+
+# I2C bus configuration
+i2c:
+  sda: GPIO0
+  scl: GPIO1
+  scan: true
+  id: bus_a
+
+# UART for LD2450 sensor
+uart:
+  tx_pin: GPIO5
+  rx_pin: GPIO4
+  baud_rate: 256000
+  parity: NONE
+  stop_bits: 1
+
+# LD2450 sensor configuration
+ld2450:
+
+# Binary sensor for presence detection
+binary_sensor:
+  - platform: ld2450
+    has_target:
+      name: Presence
+
+# Sensors
+sensor:
+  # WiFi Signal Strength
+  - platform: wifi_signal
+    name: "WiFi Signal"
+    update_interval: 60s
+
+  # BH1750 Light Sensor
+  - platform: bh1750
+    name: "BH1750 Illuminance"
+    address: 0x23
+    update_interval: 15s
+
+  # ESP Internal Temperature
+  - platform: internal_temperature
+    name: "ESP Temperature"
+    id: sys_esp_temperature
+    update_interval: 15s
+    entity_category: "diagnostic"
+
+  # Uptime
+  - platform: uptime
+    name: Uptime
+    id: sys_uptime
+    update_interval: 60s
+
+  # LD2450 Target sensors
+  - platform: ld2450
+    target_count:
+      name: Target Count
+    moving_target_count:
+      name: Moving Target Count
+    still_target_count:
+      name: Still Target Count
+
+    # Target 1
+    target_1:
+      x:
+        name: Target-1 X
+      y:
+        name: Target-1 Y
+      speed:
+        name: Target-1 Speed
+      angle:
+        name: Target-1 Angle
+      distance:
+        name: Target-1 Distance
+      resolution:
+        name: Target-1 Resolution
+
+    # Target 2
+    target_2:
+      x:
+        name: Target-2 X
+      y:
+        name: Target-2 Y
+      speed:
+        name: Target-2 Speed
+      angle:
+        name: Target-2 Angle
+      distance:
+        name: Target-2 Distance
+      resolution:
+        name: Target-2 Resolution
+
+    # Target 3
+    target_3:
+      x:
+        name: Target-3 X
+      y:
+        name: Target-3 Y
+      speed:
+        name: Target-3 Speed
+      angle:
+        name: Target-3 Angle
+      distance:
+        name: Target-3 Distance
+      resolution:
+        name: Target-3 Resolution
+
+# Text sensors
+text_sensor:
+  - platform: ld2450
+    version:
+      name: "LD2450 Firmware Version"
+    mac_address:
+      name: "LD2450 BT MAC"
+
+  - platform: wifi_info
+    ip_address:
+      name: "IP Address"
+    ssid:
+      name: "Connected SSID"
+
+# Buttons
+button:
+  - platform: restart
+    name: "Restart"
+
+  - platform: ld2450
+    factory_reset:
+      name: "Factory Reset"
+    restart:
+      name: "Restart LD2450"
+
+# Configuration switches
+switch:
+  - platform: ld2450
+    bluetooth:
+      name: "Bluetooth"
+    multi_target:
+      name: "Multi Target Tracking"
+
+# Zone configuration (optional - for advanced use)
+# Uncomment and configure zones as needed
+# number:
+#   - platform: ld2450
+#     zone_1:
+#       x1:
+#         name: Zone-1 X1
+#       y1:
+#         name: Zone-1 Y1
+#       x2:
+#         name: Zone-1 X2
+#       y2:
+#         name: Zone-1 Y2
+
+# Select for zone types (if using zones)
+# select:
+#   - platform: ld2450
+#     zone_type_1:
+#       name: Zone-1 Type
+#     zone_type_2:
+#       name: Zone-2 Type
+#     zone_type_3:
+#       name: Zone-3 Type
+#     baud_rate:
+#       name: Baud Rate

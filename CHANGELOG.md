@@ -1,5 +1,27 @@
 # 🔄 Changelog - LD2450 ESP-Drivers
 
+## Version 2.1 - 2026-06-10
+
+### 🎯 Overview
+Reliability overhaul of the LD2450 frame parsing and presence logic in `2a/yaml/human-sensor-2a-stable-github.yaml`, eliminating erratic on/off presence changes and phantom/missed targets.
+
+### 🛠 Presence & Parsing Fixes
+- **Frame validation**: buffers are now rejected unless they are exactly 30 bytes with a valid `AA FF 03 00` header. Previously, partial frames (boot resync, debug-timeout flushes) and buffers split by a `55 CC` byte pair inside the payload were parsed as target data, causing phantom presence blips and out-of-bounds reads.
+- **Every frame is evaluated**: the old logic *discarded* all frames within 500 ms of the last one (sampling ~2 of 10 frames/s). Presence and counts are now computed on every radar frame; only the per-target detail sensors (X/Y/speed/angle/etc.) remain rate-limited to 500 ms.
+- **On/off debouncing**: occupancy turns on after 2 consecutive detection frames and off after 3 consecutive empty frames, so single-frame tracker dropouts (common with stationary people) and one-frame ghosts no longer toggle the sensors. The configurable timeouts apply on top.
+- **Zone boundary hysteresis**: an occupied zone accepts targets up to 150 mm outside its rectangle, so position noise at the zone edge no longer flaps the occupancy state. Target counts still use the strict rectangle.
+- **Swapped zone bounds tolerated**: a zone configured with `X-Begin > X-End` (or Y) now works instead of silently never matching.
+- **Default timeouts**: Any Presence and Zone 1–3 timeouts default to 5 s instead of 0 (existing devices keep their stored value due to `restore_value`).
+- **Any Presence timeout decoupled** from the "Zone Enable" switch — disabling zones no longer forces the global presence timeout to 0.
+
+### 🐛 Data Correctness Fixes
+- Coordinate/speed sign decoding no longer relies on `int16_t` overflow (undefined behavior) and `pow()` calls.
+- Target 2/3 speed is now converted to m/s (was published as raw cm/s under an m/s unit) and shows 2 decimals like Target 1.
+- Target angle now uses `atan2(x, y)` — the old formula was missing the arctangent entirely and divided by zero for targets at y = 0.
+- `Any Presence` is initialized to off at boot like the zone sensors.
+
+---
+
 ## Version 2.0 - 2025-11-10
 
 ### 🎯 Overview

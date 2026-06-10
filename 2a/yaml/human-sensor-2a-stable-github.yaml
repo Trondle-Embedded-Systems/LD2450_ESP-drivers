@@ -20,6 +20,7 @@ esphome:
     - priority: -200
       then:
         lambda: |-
+          id(any_target_exsits).publish_state(false);
           id(zone1_target_exsits).publish_state(false);
           id(zone2_target_exsits).publish_state(false);
           id(zone3_target_exsits).publish_state(false);
@@ -64,6 +65,42 @@ globals:
     type: int
     restore_value: no
     initial_value: "-1"
+  # Consecutive-frame detection streaks for presence debouncing
+  # (positive = frames with detection, negative = frames without).
+  - id: any_streak
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: zone1_streak
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: zone2_streak
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: zone3_streak
+    type: int
+    restore_value: no
+    initial_value: '0'
+  # Debounced raw occupancy (before the delayed_off timeout filters); also
+  # selects the widened hysteresis rectangle for occupied zones.
+  - id: any_occ_raw
+    type: bool
+    restore_value: no
+    initial_value: "false"
+  - id: zone1_occ_raw
+    type: bool
+    restore_value: no
+    initial_value: "false"
+  - id: zone2_occ_raw
+    type: bool
+    restore_value: no
+    initial_value: "false"
+  - id: zone3_occ_raw
+    type: bool
+    restore_value: no
+    initial_value: "false"
 
 improv_serial:
   
@@ -189,7 +226,7 @@ number:
     icon: mdi:timer-off
     step: 1
     optimistic: True
-    initial_value: 0
+    initial_value: 5
     restore_value: True
   - platform: template
     name: "Zone1 Timeout"
@@ -203,7 +240,7 @@ number:
     icon: mdi:timer-off
     step: 1
     optimistic: True
-    initial_value: 0
+    initial_value: 5
     restore_value: True
   - platform: template
     name: "Zone2 Timeout"
@@ -217,7 +254,7 @@ number:
     icon: mdi:timer-off
     step: 1
     optimistic: True
-    initial_value: 0
+    initial_value: 5
     restore_value: True
   - platform: template
     name: "Zone3 Timeout"
@@ -231,7 +268,7 @@ number:
     icon: mdi:timer-off
     step: 1
     optimistic: True
-    initial_value: 0
+    initial_value: 5
     restore_value: True
   # Zone 1
   - platform: template
@@ -523,9 +560,9 @@ binary_sensor:
     device_class: occupancy
     filters:
       - delayed_off: !lambda |-
-          if (!id(init_zone_publish) || !id(zone_fn_enable).state) {
+          if (!id(init_zone_publish)) {
             return 0;
-          };
+          }
           return id(any_presence_timeout).state * 1000.0;
   - platform: template
     name: "Zone1 Presence"
@@ -803,7 +840,7 @@ sensor:
   - platform: template
     name: "Target2 Speed"
     id: target2_speed
-    accuracy_decimals: 0
+    accuracy_decimals: 2
     unit_of_measurement: 'm/s'
     state_class: measurement
     device_class: speed
@@ -835,7 +872,7 @@ sensor:
   - platform: template
     name: "Target3 Speed"
     id: target3_speed
-    accuracy_decimals: 0
+    accuracy_decimals: 2
     unit_of_measurement: 'm/s'
     state_class: measurement
     device_class: speed
@@ -947,397 +984,280 @@ uart:
      delimiter: [0X55, 0XCC]
     sequence:
       - lambda: |-
-          if ((millis() - id(last_update_ld2450)) <= 500) { 
+          // LD2450 data frame: AA FF 03 00 | 3 targets x 8 bytes | 55 CC = 30 bytes.
+          // Reject anything else: partial frames flushed by the debug timeout,
+          // boot resync fragments, and buffers split by a 55 CC byte pair that
+          // happened to appear inside the payload would otherwise be parsed as
+          // target data and create phantom targets.
+          if (bytes.size() != 30 || bytes[0] != 0xAA || bytes[1] != 0xFF ||
+              bytes[2] != 0x03 || bytes[3] != 0x00) {
             return;
+          }
+
+          // x, y and speed are sign+magnitude: MSB set means positive,
+          // MSB clear means the magnitude is negative.
+          auto decode_signed = [](uint8_t lo, uint8_t hi) -> int {
+            int raw = (hi << 8) | lo;
+            return (raw & 0x8000) ? (raw - 0x8000) : -raw;
           };
-          id(last_update_ld2450) = millis();
 
-          // p1
-          int16_t p1_x = (uint16_t((bytes[5] << 8) | bytes[4] ));
-          if ((bytes[5] & 0x80) >> 7){
-            p1_x -= pow(2, 15); 
-          }else{
-            p1_x = 0 - p1_x;
+          int p_x[3], p_y[3], p_speed[3], p_res[3];
+          bool p_valid[3];
+          for (int i = 0; i < 3; i++) {
+            int base = 4 + i * 8;
+            p_x[i] = decode_signed(bytes[base], bytes[base + 1]);
+            p_y[i] = decode_signed(bytes[base + 2], bytes[base + 3]);
+            p_speed[i] = decode_signed(bytes[base + 4], bytes[base + 5]);
+            p_res[i] = (bytes[base + 7] << 8) | bytes[base + 6];
+            p_valid[i] = (p_x[i] != 0 || p_y[i] > 0);
           }
 
-          int16_t p1_y = (uint16_t((bytes[7] << 8) | bytes[6] ));
-          if ((bytes[7] & 0x80) >> 7){
-            p1_y -= pow(2, 15);
-          }else{
-            p1_y = 0 - p1_y;
-          }
+          // Rectangle test that tolerates swapped begin/end values and can be
+          // widened by a margin for boundary hysteresis.
+          auto in_rect = [](int x, int y, int x0, int x1, int y0, int y1, int margin) -> bool {
+            if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
+            if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
+            return x >= x0 - margin && x <= x1 + margin &&
+                   y >= y0 - margin && y <= y1 + margin;
+          };
 
-          int p1_speed = (bytes[9] << 8 | bytes[8] );
-          if ((bytes[9] & 0x80) >> 7){
-            p1_speed -= pow(2, 15);
-          }else{
-            p1_speed = 0 - p1_speed;
-          }
-          int16_t p1_distance_resolution = (uint16_t((bytes[11] << 8) | bytes[10] )); 
-
-          // p2
-          int16_t p2_x = (uint16_t((bytes[13] << 8) | bytes[12] ));
-          if ((bytes[13] & 0x80) >> 7){
-            p2_x -=  pow(2, 15); 
-          }else{
-            p2_x = 0 - p2_x;
-          }
-
-          int16_t p2_y = (uint16_t((bytes[15] << 8) | bytes[14] ));
-          if ((bytes[15] & 0x80) >> 7){
-            p2_y -= pow(2, 15);
-          }else{
-            p2_y = 0 - p2_y;
-          }
-
-          int p2_speed = (bytes[17] << 8 | bytes[16] );
-          if ((bytes[17] & 0x80) >> 7){
-            p2_speed -= pow(2, 15);
-          }else{
-            p2_speed = 0 - p2_speed;
-          }
-          int16_t p2_distance_resolution = (uint16_t((bytes[19] << 8) | bytes[18] )); 
-
-          // p3
-          int16_t p3_x = (uint16_t((bytes[21] << 8) | bytes[20] ));
-          if ((bytes[21] & 0x80) >> 7){
-            p3_x -=  pow(2, 15); 
-          }else{
-            p3_x = 0 - p3_x;
-          }
-
-          int16_t p3_y = (uint16_t((bytes[23] << 8) | bytes[22] ));
-          if ((bytes[23] & 0x80) >> 7){
-            p3_y -= pow(2, 15);
-          }else{
-            p3_y = 0 - p3_y;
-          }
-
-          int p3_speed = (bytes[25] << 8 | bytes[24] );
-          if ((bytes[25] & 0x80) >> 7){
-            p3_speed -= pow(2, 15);
-          }else{
-            p3_speed = 0 - p3_speed;
-          }
-          
-          int16_t p3_distance_resolution = (uint16_t((bytes[27] << 8) | bytes[26] )); 
-
-          bool p1_vaild = (p1_x != 0 || p1_y > 0);
-          bool p2_vaild = (p2_x != 0 || p2_y > 0);
-          bool p3_vaild = (p3_x != 0 || p3_y > 0);
-
-          // zone exlude 1
-
-          int16_t target_count_in_zone_ex1 = 0;
-
-          int16_t zone_ex1_x_min = id(zone_ex1_x_begin).state;
-          int16_t zone_ex1_x_max = id(zone_ex1_x_end).state;
-          int16_t zone_ex1_y_min = id(zone_ex1_y_begin).state;
-          int16_t zone_ex1_y_max = id(zone_ex1_y_end).state;
-
-          bool p1_zone_ex_enter = false;
-          bool p2_zone_ex_enter = false;
-          bool p3_zone_ex_enter = false;
-
-          if (id(zone_ex1_enable).state){
-            if (p1_vaild){
-              if (p1_x >= zone_ex1_x_min && p1_x <= zone_ex1_x_max && p1_y >= zone_ex1_y_min && p1_y <= zone_ex1_y_max){
-                  p1_zone_ex_enter = true;
-                  target_count_in_zone_ex1 ++;
-              }
-            }
-            if (p2_vaild){
-              if (p2_x >= zone_ex1_x_min && p2_x <= zone_ex1_x_max && p2_y >= zone_ex1_y_min && p2_y <= zone_ex1_y_max){
-                  p2_zone_ex_enter = true;
-                  target_count_in_zone_ex1 ++;
-              }
-            }
-            if (p3_vaild){
-              if (p3_x >= zone_ex1_x_min && p3_x <= zone_ex1_x_max && p3_y >= zone_ex1_y_min && p3_y <= zone_ex1_y_max){
-                  p3_zone_ex_enter = true;
-                  target_count_in_zone_ex1 ++;
+          // Zone exclusion (Zout1)
+          bool p_excluded[3] = {false, false, false};
+          int target_count_in_zone_ex1 = 0;
+          if (id(zone_ex1_enable).state) {
+            int ex_x0 = id(zone_ex1_x_begin).state;
+            int ex_x1 = id(zone_ex1_x_end).state;
+            int ex_y0 = id(zone_ex1_y_begin).state;
+            int ex_y1 = id(zone_ex1_y_end).state;
+            for (int i = 0; i < 3; i++) {
+              if (p_valid[i] && in_rect(p_x[i], p_y[i], ex_x0, ex_x1, ex_y0, ex_y1, 0)) {
+                p_excluded[i] = true;
+                target_count_in_zone_ex1++;
               }
             }
           }
-
           bool has_target_in_zone_ex1 = (target_count_in_zone_ex1 > 0);
-          
-          int16_t all_target_counts = 0;
-          if (p1_vaild && !p1_zone_ex_enter){
-            all_target_counts ++;
-          }
-          if (p2_vaild && !p2_zone_ex_enter){
-            all_target_counts ++;
-          }
-          if (p3_vaild && !p3_zone_ex_enter){
-            all_target_counts ++;
+
+          int all_target_counts = 0;
+          for (int i = 0; i < 3; i++) {
+            if (p_valid[i] && !p_excluded[i]) {
+              all_target_counts++;
+            }
           }
 
-          bool has_target_in_zone_all = (all_target_counts > 0);
-
-          int16_t target_count_in_zone1 = 0;
-          bool has_target_in_zone1 = false;
-
-          int16_t target_count_in_zone2 = 0;
-          bool has_target_in_zone2 = false;
-
-          int16_t target_count_in_zone3 = 0;
-          bool has_target_in_zone3 = false;
-
-          if (id(zone_fn_enable).state){
-
-            // zone 1 check
-
-            int16_t zone1_x_min = id(zone1_x_begin).state;
-            int16_t zone1_x_max = id(zone1_x_end).state;
-            int16_t zone1_y_min = id(zone1_y_begin).state;
-            int16_t zone1_y_max = id(zone1_y_end).state;
-
-            if (p1_vaild && !p1_zone_ex_enter){
-              if (p1_x >= zone1_x_min && p1_x <= zone1_x_max && p1_y >= zone1_y_min && p1_y <= zone1_y_max){
-                  target_count_in_zone1 ++;
+          // Zone presence: counts use the configured rectangle as-is; the
+          // presence test additionally accepts targets within 150 mm of an
+          // occupied zone, so position noise at the boundary cannot flap the
+          // occupancy state.
+          const int HYST_MM = 150;
+          int zone_counts[3] = {0, 0, 0};
+          bool zone_raw[3] = {false, false, false};
+          if (id(zone_fn_enable).state) {
+            int zx0[3] = {(int) id(zone1_x_begin).state, (int) id(zone2_x_begin).state, (int) id(zone3_x_begin).state};
+            int zx1[3] = {(int) id(zone1_x_end).state, (int) id(zone2_x_end).state, (int) id(zone3_x_end).state};
+            int zy0[3] = {(int) id(zone1_y_begin).state, (int) id(zone2_y_begin).state, (int) id(zone3_y_begin).state};
+            int zy1[3] = {(int) id(zone1_y_end).state, (int) id(zone2_y_end).state, (int) id(zone3_y_end).state};
+            bool zone_occ[3] = {id(zone1_occ_raw), id(zone2_occ_raw), id(zone3_occ_raw)};
+            for (int z = 0; z < 3; z++) {
+              int margin = zone_occ[z] ? HYST_MM : 0;
+              for (int i = 0; i < 3; i++) {
+                if (!p_valid[i] || p_excluded[i]) {
+                  continue;
+                }
+                if (in_rect(p_x[i], p_y[i], zx0[z], zx1[z], zy0[z], zy1[z], 0)) {
+                  zone_counts[z]++;
+                }
+                if (in_rect(p_x[i], p_y[i], zx0[z], zx1[z], zy0[z], zy1[z], margin)) {
+                  zone_raw[z] = true;
+                }
               }
             }
-            if (p2_vaild && !p2_zone_ex_enter){
-              if (p2_x >= zone1_x_min && p2_x <= zone1_x_max && p2_y >= zone1_y_min && p2_y <= zone1_y_max){
-                  target_count_in_zone1 ++;
-              }
+          }
+
+          // Debounce: a state must hold for N consecutive frames (~10 frames/s)
+          // before it is published, so single-frame tracker dropouts and ghost
+          // detections do not toggle the occupancy sensors. The configurable
+          // timeouts apply on top via the delayed_off filters.
+          const int ON_FRAMES = 2;
+          const int OFF_FRAMES = 3;
+          auto update_streak = [](int &streak, bool detected) {
+            if (detected) {
+              streak = (streak > 0) ? streak + 1 : 1;
+              if (streak > 1000) streak = 1000;
+            } else {
+              streak = (streak < 0) ? streak - 1 : -1;
+              if (streak < -1000) streak = -1000;
             }
-            if (p3_vaild && !p3_zone_ex_enter){
-              if (p3_x >= zone1_x_min && p3_x <= zone1_x_max && p3_y >= zone1_y_min && p3_y <= zone1_y_max){
-                  target_count_in_zone1 ++;
-              }
-            }
-            has_target_in_zone1 = (target_count_in_zone1 > 0);
+          };
+          update_streak(id(any_streak), all_target_counts > 0);
+          update_streak(id(zone1_streak), zone_raw[0]);
+          update_streak(id(zone2_streak), zone_raw[1]);
+          update_streak(id(zone3_streak), zone_raw[2]);
 
-            // zone 2 check
+          bool first_publish = !id(init_zone_publish);
 
-            int16_t zone2_x_min = id(zone2_x_begin).state;
-            int16_t zone2_x_max = id(zone2_x_end).state;
-            int16_t zone2_y_min = id(zone2_y_begin).state;
-            int16_t zone2_y_max = id(zone2_y_end).state;
-
-            if (p1_vaild && !p1_zone_ex_enter){
-              if (p1_x >= zone2_x_min && p1_x <= zone2_x_max && p1_y >= zone2_y_min && p1_y <= zone2_y_max){
-                  target_count_in_zone2 ++;
-              }
-            }
-            if (p2_vaild && !p2_zone_ex_enter){
-              if (p2_x >= zone2_x_min && p2_x <= zone2_x_max && p2_y >= zone2_y_min && p2_y <= zone2_y_max){
-                  target_count_in_zone2 ++;
-              }
-            }
-            if (p3_vaild && !p3_zone_ex_enter){
-              if (p3_x >= zone2_x_min && p3_x <= zone2_x_max && p3_y >= zone2_y_min && p3_y <= zone2_y_max){
-                  target_count_in_zone2 ++;
-              }
-            }
-
-            has_target_in_zone2 = (target_count_in_zone2 > 0);
-
-            // zone 3 check
-
-            int16_t zone3_x_min = id(zone3_x_begin).state;
-            int16_t zone3_x_max = id(zone3_x_end).state;
-            int16_t zone3_y_min = id(zone3_y_begin).state;
-            int16_t zone3_y_max = id(zone3_y_end).state;
-
-            if (p1_vaild && !p1_zone_ex_enter){
-              if (p1_x >= zone3_x_min && p1_x <= zone3_x_max && p1_y >= zone3_y_min && p1_y <= zone3_y_max){
-                  target_count_in_zone3 ++;
-              }
-            }
-            if (p2_vaild && !p2_zone_ex_enter){
-              if (p2_x >= zone3_x_min && p2_x <= zone3_x_max && p2_y >= zone3_y_min && p2_y <= zone3_y_max){
-                  target_count_in_zone3 ++;
-              }
-            }
-            if (p3_vaild && !p3_zone_ex_enter){
-              if (p3_x >= zone3_x_min && p3_x <= zone3_x_max && p3_y >= zone3_y_min && p3_y <= zone3_y_max){
-                  target_count_in_zone3 ++;
-              }
-            }
-            has_target_in_zone3 = (target_count_in_zone3 > 0);
-
+          bool any_prev = id(any_occ_raw);
+          if (id(any_streak) >= ON_FRAMES) {
+            id(any_occ_raw) = true;
+          } else if (id(any_streak) <= -OFF_FRAMES) {
+            id(any_occ_raw) = false;
+          }
+          if (id(any_occ_raw) != any_prev || first_publish) {
+            id(any_target_exsits).publish_state(id(any_occ_raw));
           }
 
-          // Angle, Position and Direction, idea from walberjunior.
-
-          float p1_angle = 0;
-          if (p1_vaild){
-            p1_angle = ((float)p1_x / (float)p1_y) * 180 / M_PI;;
+          bool z1_prev = id(zone1_occ_raw);
+          if (id(zone1_streak) >= ON_FRAMES) {
+            id(zone1_occ_raw) = true;
+          } else if (id(zone1_streak) <= -OFF_FRAMES) {
+            id(zone1_occ_raw) = false;
+          }
+          if (id(zone1_occ_raw) != z1_prev || first_publish) {
+            id(zone1_target_exsits).publish_state(id(zone1_occ_raw));
           }
 
-          std::basic_string<char> p1_position = "Static";
-          if (p1_speed > 0) {
-            p1_position = "Moving away";
-          } else if (p1_speed < 0) {
-            p1_position = "Approaching";
-          } 
-
-          std::basic_string<char> p1_direction = "None";
-          if (p1_x > 0) {
-            p1_direction = "Right";
-          } else if (p1_x < 0) {
-            p1_direction = "Left";
-          } else if (p1_y > 0){
-            p1_direction = "Middle";
+          bool z2_prev = id(zone2_occ_raw);
+          if (id(zone2_streak) >= ON_FRAMES) {
+            id(zone2_occ_raw) = true;
+          } else if (id(zone2_streak) <= -OFF_FRAMES) {
+            id(zone2_occ_raw) = false;
+          }
+          if (id(zone2_occ_raw) != z2_prev || first_publish) {
+            id(zone2_target_exsits).publish_state(id(zone2_occ_raw));
           }
 
-          float p2_angle = 0;
-          if (p2_vaild){
-            p2_angle = ((float)p2_x / (float)p2_y) * 180 / M_PI;;
+          bool z3_prev = id(zone3_occ_raw);
+          if (id(zone3_streak) >= ON_FRAMES) {
+            id(zone3_occ_raw) = true;
+          } else if (id(zone3_streak) <= -OFF_FRAMES) {
+            id(zone3_occ_raw) = false;
+          }
+          if (id(zone3_occ_raw) != z3_prev || first_publish) {
+            id(zone3_target_exsits).publish_state(id(zone3_occ_raw));
           }
 
-          std::basic_string<char> p2_position = "Static";;
-          if (p2_speed > 0) {
-            p2_position = "Moving away";
-          } else if (p2_speed < 0) {
-            p2_position = "Approaching";
-          } 
-          
-          std::basic_string<char> p2_direction = "None";
-          if (p2_x > 0) {
-            p2_direction = "Right";
-          } else if (p2_x < 0) {
-            p2_direction = "Left";
-          } else if (p2_y > 0){
-            p2_direction = "Middle";
-          }
-
-          float p3_angle = 0;
-          if (p3_vaild){
-            p3_angle = ((float)p3_x / (float)p3_y) * 180 / M_PI;;
-          }
-          
-          std::basic_string<char> p3_position = "Static";;
-          if (p3_speed > 0) {
-            p3_position = "Moving away";
-          } else if (p3_speed < 0) {
-            p3_position = "Approaching";
-          } 
-
-          std::basic_string<char> p3_direction = "None";
-          if (p3_x > 0) {
-            p3_direction = "Right";
-          } else if (p3_x < 0) {
-            p3_direction = "Left";
-          } else if (p3_y > 0){
-            p3_direction = "Middle";
-          }
-
-          if (id(target1_angle).state != p1_angle){
-            id(target1_angle).publish_state(p1_angle);
-          }
-          if (id(target2_angle).state != p2_angle){
-            id(target2_angle).publish_state(p2_angle);
-          }
-          if (id(target3_angle).state != p3_angle){
-            id(target3_angle).publish_state(p3_angle);
-          }
-
-          if (p1_position != id(target1_position).state){
-            id(target1_position).publish_state(p1_position);
-          }
-          if (p2_position != id(target2_position).state){
-            id(target2_position).publish_state(p2_position);
-          }
-          if (p3_position != id(target3_position).state){
-            id(target3_position).publish_state(p3_position);
-          }
-
-          if (p1_direction != id(target1_direction).state){
-            id(target1_direction).publish_state(p1_direction);
-          }
-          if (p2_direction != id(target2_direction).state){
-            id(target2_direction).publish_state(p2_direction);
-          }
-          if (p3_direction != id(target3_direction).state){
-            id(target3_direction).publish_state(p3_direction);
-          }
-
-          // public all info
-
-          if (id(target1_x).state != p1_x){
-            id(target1_x).publish_state(p1_x);
-          }
-          if (id(target1_y).state != p1_y){
-            id(target1_y).publish_state(p1_y);
-          }
-
-          float p1_m_speed = float(p1_speed) / 100.0;
-          if (id(target1_speed).state != p1_m_speed){
-            id(target1_speed).publish_state(p1_m_speed);
-          }
-          if (id(target1_resolution).state != p1_distance_resolution){
-            id(target1_resolution).publish_state(p1_distance_resolution);
-          }
-
-          if (id(target2_x).state != p2_x){
-            id(target2_x).publish_state(p2_x);
-          }
-          if (id(target2_y).state != p2_y){
-            id(target2_y).publish_state(p2_y);
-          }
-          if (id(target2_speed).state != p2_speed){
-            id(target2_speed).publish_state(p2_speed);
-          }
-          if (id(target2_resolution).state != p2_distance_resolution){
-            id(target2_resolution).publish_state(p2_distance_resolution);
-          }
-
-          if (id(target3_x).state != p3_x){
-            id(target3_x).publish_state(p3_x);
-          }
-          if (id(target3_y).state != p3_y){
-            id(target3_y).publish_state(p3_y);
-          }
-          if (id(target3_speed).state != p3_speed){
-            id(target3_speed).publish_state(p3_speed);
-          }
-          if (id(target3_resolution).state != p3_distance_resolution){
-            id(target3_resolution).publish_state(p3_distance_resolution);
-          }
-
-          // publish target info
-          
-          if (id(all_target_count).state != all_target_counts){
+          if (id(all_target_count).state != all_target_counts) {
             id(all_target_count).publish_state(all_target_counts);
-            id(any_target_exsits).publish_state(has_target_in_zone_all);
-          }else if (id(any_target_exsits).state != has_target_in_zone_all){
-            id(any_target_exsits).publish_state(has_target_in_zone_all);
           }
-
-          if (id(zone1_target_count).state != target_count_in_zone1){
-            id(zone1_target_count).publish_state(target_count_in_zone1);
-            id(zone1_target_exsits).publish_state(has_target_in_zone1);
-          }else if (id(zone1_target_exsits).state != has_target_in_zone1){
-            id(zone1_target_exsits).publish_state(has_target_in_zone1);
+          if (id(zone1_target_count).state != zone_counts[0]) {
+            id(zone1_target_count).publish_state(zone_counts[0]);
           }
-
-          if (id(zone2_target_count).state != target_count_in_zone2){
-            id(zone2_target_count).publish_state(target_count_in_zone2);
-            id(zone2_target_exsits).publish_state(has_target_in_zone2);
-          }else if (id(zone2_target_exsits).state != has_target_in_zone2){
-            id(zone2_target_exsits).publish_state(has_target_in_zone2);
+          if (id(zone2_target_count).state != zone_counts[1]) {
+            id(zone2_target_count).publish_state(zone_counts[1]);
           }
-
-          if (id(zone3_target_count).state != target_count_in_zone3){
-            id(zone3_target_count).publish_state(target_count_in_zone3);
-            id(zone3_target_exsits).publish_state(has_target_in_zone3);
-          }else if (id(zone3_target_exsits).state != has_target_in_zone3){
-            id(zone3_target_exsits).publish_state(has_target_in_zone3);
+          if (id(zone3_target_count).state != zone_counts[2]) {
+            id(zone3_target_count).publish_state(zone_counts[2]);
           }
-          
-          // zout
-          if (id(zone_ex1_target_count).state != target_count_in_zone_ex1){
+          if (id(zone_ex1_target_count).state != target_count_in_zone_ex1) {
             id(zone_ex1_target_count).publish_state(target_count_in_zone_ex1);
           }
-
-          if (id(zone_ex1_target_exsits).state != has_target_in_zone_ex1){
+          if (id(zone_ex1_target_exsits).state != has_target_in_zone_ex1 || first_publish) {
             id(zone_ex1_target_exsits).publish_state(has_target_in_zone_ex1);
           }
 
-          if (!id(init_zone_publish)){
+          if (first_publish) {
             id(init_zone_publish) = true;
+          }
+
+          // Presence and counts above are evaluated on every radar frame; the
+          // per-target detail sensors below are rate limited to 500 ms.
+          if ((millis() - id(last_update_ld2450)) < 500) {
+            return;
+          }
+          id(last_update_ld2450) = millis();
+
+          float angles[3];
+          std::string positions[3];
+          std::string directions[3];
+          for (int i = 0; i < 3; i++) {
+            angles[i] = 0.0f;
+            if (p_valid[i]) {
+              angles[i] = atan2f((float) p_x[i], (float) p_y[i]) * 180.0f / (float) M_PI;
+            }
+            positions[i] = "Static";
+            if (p_speed[i] > 0) {
+              positions[i] = "Moving away";
+            } else if (p_speed[i] < 0) {
+              positions[i] = "Approaching";
+            }
+            directions[i] = "None";
+            if (p_x[i] > 0) {
+              directions[i] = "Right";
+            } else if (p_x[i] < 0) {
+              directions[i] = "Left";
+            } else if (p_y[i] > 0) {
+              directions[i] = "Middle";
+            }
+          }
+
+          // Target 1
+          if (id(target1_angle).state != angles[0]) {
+            id(target1_angle).publish_state(angles[0]);
+          }
+          if (id(target1_position).state != positions[0]) {
+            id(target1_position).publish_state(positions[0]);
+          }
+          if (id(target1_direction).state != directions[0]) {
+            id(target1_direction).publish_state(directions[0]);
+          }
+          if (id(target1_x).state != p_x[0]) {
+            id(target1_x).publish_state(p_x[0]);
+          }
+          if (id(target1_y).state != p_y[0]) {
+            id(target1_y).publish_state(p_y[0]);
+          }
+          float speed1 = p_speed[0] / 100.0f;
+          if (id(target1_speed).state != speed1) {
+            id(target1_speed).publish_state(speed1);
+          }
+          if (id(target1_resolution).state != p_res[0]) {
+            id(target1_resolution).publish_state(p_res[0]);
+          }
+
+          // Target 2
+          if (id(target2_angle).state != angles[1]) {
+            id(target2_angle).publish_state(angles[1]);
+          }
+          if (id(target2_position).state != positions[1]) {
+            id(target2_position).publish_state(positions[1]);
+          }
+          if (id(target2_direction).state != directions[1]) {
+            id(target2_direction).publish_state(directions[1]);
+          }
+          if (id(target2_x).state != p_x[1]) {
+            id(target2_x).publish_state(p_x[1]);
+          }
+          if (id(target2_y).state != p_y[1]) {
+            id(target2_y).publish_state(p_y[1]);
+          }
+          float speed2 = p_speed[1] / 100.0f;
+          if (id(target2_speed).state != speed2) {
+            id(target2_speed).publish_state(speed2);
+          }
+          if (id(target2_resolution).state != p_res[1]) {
+            id(target2_resolution).publish_state(p_res[1]);
+          }
+
+          // Target 3
+          if (id(target3_angle).state != angles[2]) {
+            id(target3_angle).publish_state(angles[2]);
+          }
+          if (id(target3_position).state != positions[2]) {
+            id(target3_position).publish_state(positions[2]);
+          }
+          if (id(target3_direction).state != directions[2]) {
+            id(target3_direction).publish_state(directions[2]);
+          }
+          if (id(target3_x).state != p_x[2]) {
+            id(target3_x).publish_state(p_x[2]);
+          }
+          if (id(target3_y).state != p_y[2]) {
+            id(target3_y).publish_state(p_y[2]);
+          }
+          float speed3 = p_speed[2] / 100.0f;
+          if (id(target3_speed).state != speed3) {
+            id(target3_speed).publish_state(speed3);
+          }
+          if (id(target3_resolution).state != p_res[2]) {
+            id(target3_resolution).publish_state(p_res[2]);
           }
